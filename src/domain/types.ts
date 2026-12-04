@@ -123,6 +123,105 @@ export interface AppPreferences {
   notifyThreshold100: boolean;
 }
 
+export interface LoanPaymentEntry {
+  id: string;
+  amount: number;
+  note: string;
+  paidDate: string;
+}
+
+export interface LoanItem {
+  id: string;
+  name: string;
+  lender: string;
+  linkedHoldingId?: string | null;
+  principalAmount: number;
+  paidAmount: number;
+  monthlyInstallment: number;
+  interestRate?: number;
+  dueDay?: number | null;
+  payments: LoanPaymentEntry[];
+  createdAt: string;
+}
+
+export type HoldingType =
+  | 'fixed_deposit'
+  | 'mutual_fund'
+  | 'income_fund'
+  | 'savings_account'
+  | 'other';
+
+export interface FixedDepositEntry {
+  id: string;
+  name: string;
+  amount: number;
+  interestRate?: number;
+  maturityDate?: string | null;
+  note?: string;
+  createdAt: string;
+}
+
+export interface HoldingWithdrawalEntry {
+  id: string;
+  amount: number;
+  purpose: string;
+  depositName?: string;
+  withdrawnDate: string;
+}
+
+export interface SavingsHolding {
+  id: string;
+  name: string;
+  institution: string;
+  holdingType: HoldingType;
+  currentAmount: number;
+  interestRate?: number;
+  maturityDate?: string | null;
+  note?: string;
+  deposits?: FixedDepositEntry[];
+  withdrawals?: HoldingWithdrawalEntry[];
+  updatedAt: string;
+}
+
+export interface CreditCardTransaction {
+  id: string;
+  kind: 'spend' | 'payment' | 'claim';
+  amount: number;
+  minimumAmount?: number;
+  note: string;
+  date: string;
+}
+
+export interface CreditCardItem {
+  id: string;
+  name: string;
+  bank: string;
+  creditLimit: number;
+  currentBalance: number;
+  statementDay?: number | null;
+  dueDay?: number | null;
+  last4?: string;
+  transactions: CreditCardTransaction[];
+  createdAt: string;
+}
+
+export interface PlannedBudgetItem {
+  id: string;
+  categoryType: BudgetCategoryType;
+  name: string;
+  plannedAmount: number;
+  note?: string;
+}
+
+export interface NextMonthPlan {
+  expectedSalary: number;
+  expectedExtraIncome: number;
+  categoryTargets: Record<BudgetCategoryType, number>;
+  items: PlannedBudgetItem[];
+  notes: string;
+  updatedAt: string;
+}
+
 export interface PersistedBudgetState {
   version: number;
   preferences: AppPreferences;
@@ -130,4 +229,8 @@ export interface PersistedBudgetState {
   mealModes: MealMode[];
   defaultCategories: DefaultCategoryTemplate[];
   defaultSubsections: DefaultSubsectionTemplate[];
+  loans?: LoanItem[];
+  savingsHoldings?: SavingsHolding[];
+  creditCards?: CreditCardItem[];
+  nextMonthPlan?: NextMonthPlan;
 }

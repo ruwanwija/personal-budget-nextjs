@@ -24,7 +24,11 @@ import {
   sanitizeNonNegativeNumericInput,
 } from '@/domain/currencyFormatter';
 import { evaluateSavingsShortfall } from '@/domain/shortfallValidator';
-import { BudgetCycle, CurrencyFormatStyle } from '@/domain/types';
+import {
+  BudgetCategoryType,
+  BudgetCycle,
+  CurrencyFormatStyle,
+} from '@/domain/types';
 import {
   CategoryBudgetSummary,
   computeAllocationGuardrail,
@@ -36,11 +40,15 @@ import { useBudgetStore } from '@/store/budgetStore';
 interface BudgetBreakdownViewProps {
   cycle: BudgetCycle;
   readOnly?: boolean;
+  categoryFilter?: BudgetCategoryType | null;
+  defaultCollapsed?: boolean;
 }
 
 export function BudgetBreakdownView({
   cycle,
   readOnly = false,
+  categoryFilter = null,
+  defaultCollapsed = false,
 }: BudgetBreakdownViewProps) {
   const {
     state,
@@ -60,6 +68,9 @@ export function BudgetBreakdownView({
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>(
     {}
   );
+  const [expandedSections, setExpandedSections] = useState<
+    Record<string, boolean>
+  >({});
   const [editCatModal, setEditCatModal] = useState<CategoryBudgetSummary | null>(
     null
   );
@@ -95,6 +106,14 @@ export function BudgetBreakdownView({
     [cycle.categories, cycle.subsections, totalIncome]
   );
 
+  const visibleCategories = useMemo(
+    () =>
+      categoryFilter
+        ? categories.filter((c) => c.type === categoryFilter)
+        : categories,
+    [categories, categoryFilter]
+  );
+
   const totalCategoryAllocated = useMemo(
     () => categories.reduce((s, c) => s + c.allocatedAmount, 0),
     [categories]
@@ -112,9 +131,7 @@ export function BudgetBreakdownView({
 
   const savingsCat = categories.find((c) => c.type === 'savings');
   const hasRecordedSavings =
-    cycle.isClosed ||
-    Boolean(cycle.savingsActualTouched) ||
-    (savingsCat?.actualTotal ?? 0) > 0;
+    cycle.isClosed || (savingsCat?.actualTotal ?? 0) > 0;
   const shortfall = useMemo(
     () =>
       evaluateSavingsShortfall({
@@ -132,6 +149,21 @@ export function BudgetBreakdownView({
   );
 
   const isParentExpanded = (id: string) => expandedParents[id] ?? true;
+  const isSectionExpanded = (id: string) =>
+    categoryFilter ? true : (expandedSections[id] ?? !defaultCollapsed);
+
+  const allSectionsExpanded = visibleCategories.every((c) =>
+    isSectionExpanded(c.id)
+  );
+
+  const toggleAllSections = () => {
+    const nextState = !allSectionsExpanded;
+    const updated: Record<string, boolean> = {};
+    for (const c of visibleCategories) {
+      updated[c.id] = nextState;
+    }
+    setExpandedSections(updated);
+  };
 
   return (
     <div className="space-y-4">
@@ -167,26 +199,72 @@ export function BudgetBreakdownView({
         </span>
       </div>
 
+      {/* Section-Wise Expand/Collapse All Bar (when viewing multiple sections) */}
+      {!categoryFilter && visibleCategories.length > 1 && (
+        <div className="flex items-center justify-between px-1">
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Showing {visibleCategories.length} budget sections
+          </span>
+          <button
+            type="button"
+            onClick={toggleAllSections}
+            className="text-xs font-semibold text-[#1E64C8] hover:underline dark:text-blue-300"
+          >
+            {allSectionsExpanded ? 'Collapse All Sections' : 'Expand All Sections'}
+          </button>
+        </div>
+      )}
+
       {/* Category Cards */}
-      {categories.map((cat) => {
+      {visibleCategories.map((cat) => {
         const diff = cat.variance.difference;
         const overspent = cat.variance.isOverspent;
+        const sectionOpen = isSectionExpanded(cat.id);
         return (
           <section
             key={cat.id}
             className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900"
           >
             {/* Category Header */}
-            <div className="border-b border-slate-200 bg-[#0F3D7A]/[0.04] p-4 dark:border-slate-800 dark:bg-blue-950/20">
+            <div
+              className={`bg-[#0F3D7A]/[0.04] p-4 dark:bg-blue-950/20 ${
+                sectionOpen ? 'border-b border-slate-200 dark:border-slate-800' : ''
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    {cat.name}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {formatPercent(cat.shareOfIncome)} of monthly income
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(categoryFilter)}
+                  onClick={() =>
+                    setExpandedSections((prev) => ({
+                      ...prev,
+                      [cat.id]: !sectionOpen,
+                    }))
+                  }
+                  className={`flex items-start gap-2 text-left ${
+                    categoryFilter ? 'cursor-default' : 'cursor-pointer'
+                  }`}
+                >
+                  {!categoryFilter && (
+                    <span className="mt-0.5 rounded-lg p-0.5 text-slate-500 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:bg-slate-800">
+                      {sectionOpen ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
+                    </span>
+                  )}
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      {cat.name}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {formatPercent(cat.shareOfIncome)} of monthly income •{' '}
+                      {cat.subsections.length}{' '}
+                      {cat.subsections.length === 1 ? 'item' : 'items'}
+                    </p>
+                  </div>
+                </button>
 
                 {!isLocked && (
                   <div className="flex items-center gap-2">
@@ -235,7 +313,9 @@ export function BudgetBreakdownView({
                     Actual
                   </div>
                   <div className="tabular-nums text-sm font-bold text-slate-900 dark:text-white">
-                    {formatCurrency(cat.actualTotal, currency)}
+                    {cat.actualTotal === 0
+                      ? '-'
+                      : formatCurrency(cat.actualTotal, currency)}
                   </div>
                 </div>
                 <div className="text-right">
@@ -277,22 +357,25 @@ export function BudgetBreakdownView({
                 </p>
               )}
 
-              {cat.type === 'savings' && (
-                <ShortfallReasonBox
-                  shortfall={shortfall}
-                  currencyStyle={currency}
-                  readOnly={isLocked}
-                  onReasonChange={saveShortfallReason}
-                />
-              )}
+              {sectionOpen &&
+                cat.type === 'savings' &&
+                shortfall.isShortfallActive && (
+                  <ShortfallReasonBox
+                    shortfall={shortfall}
+                    currencyStyle={currency}
+                    readOnly={isLocked}
+                    onReasonChange={saveShortfallReason}
+                  />
+                )}
             </div>
 
             {/* Subsections List */}
-            {cat.subsections.length === 0 ? (
-              <div className="p-4 text-sm text-slate-500">
-                No subsections yet.
-              </div>
-            ) : (
+            {sectionOpen &&
+              (cat.subsections.length === 0 ? (
+                <div className="p-4 text-sm text-slate-500">
+                  No subsections yet.
+                </div>
+              ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {cat.subsections.map((node) =>
                   node.isParent ? (
@@ -325,7 +408,9 @@ export function BudgetBreakdownView({
                               Alloc:{' '}
                               {formatCurrency(node.effectiveAllocated, currency)}{' '}
                               • Actual:{' '}
-                              {formatCurrency(node.effectiveActual, currency)}
+                              {node.effectiveActual === 0
+                                ? '-'
+                                : formatCurrency(node.effectiveActual, currency)}
                             </div>
                           </div>
                         </button>
@@ -422,6 +507,13 @@ export function BudgetBreakdownView({
                       currency={currency}
                       readOnly={isLocked}
                       indent={false}
+                      actualPresetOptions={
+                        cat.type === 'savings' &&
+                        node.item.name.trim().toLowerCase() ===
+                          'monthly savings'
+                          ? [5000, 10000, 15000]
+                          : undefined
+                      }
                       onUpdate={(patch) =>
                         updateSubsectionValues(node.item.id, patch)
                       }
@@ -447,7 +539,7 @@ export function BudgetBreakdownView({
                   )
                 )}
               </div>
-            )}
+              ))}
           </section>
         );
       })}
@@ -709,6 +801,7 @@ function LeafSubsectionRow({
   currency,
   readOnly,
   indent,
+  actualPresetOptions,
   onUpdate,
   onOpenEntries,
   onAddChild,
@@ -719,6 +812,7 @@ function LeafSubsectionRow({
   currency: CurrencyFormatStyle;
   readOnly: boolean;
   indent: boolean;
+  actualPresetOptions?: number[];
   onUpdate: (patch: { allocatedAmount?: number; actualAmount?: number }) => void;
   onOpenEntries: () => void;
   onAddChild?: () => void;
@@ -735,7 +829,9 @@ function LeafSubsectionRow({
     : String(node.item.allocatedAmount);
   const displayedActual = actualFocused
     ? actualStr
-    : String(node.item.actualAmount);
+    : node.item.actualAmount === 0
+      ? '-'
+      : String(node.item.actualAmount);
 
   const diff = node.variance.difference;
   const overspent = node.variance.isOverspent;
@@ -840,24 +936,54 @@ function LeafSubsectionRow({
           <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400">
             Actual
           </span>
-          <input
-            type="text"
-            inputMode="decimal"
-            disabled={readOnly}
-            value={displayedActual}
-            onFocus={() => {
-              setActualFocused(true);
-              setActualStr(String(node.item.actualAmount));
-            }}
-            onBlur={() => setActualFocused(false)}
-            onChange={(e) => {
-              const clean = sanitizeNonNegativeNumericInput(e.target.value);
-              if (clean === null) return;
-              setActualStr(clean);
-              onUpdate({ actualAmount: parseNonNegativeNumber(clean) });
-            }}
-            className="tabular-nums w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium text-slate-900 focus:border-[#0F3D7A] focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-          />
+          {actualPresetOptions ? (
+            <select
+              disabled={readOnly}
+              value={node.item.actualAmount === 0 ? '' : String(node.item.actualAmount)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                onUpdate({ actualAmount: raw === '' ? 0 : Number(raw) });
+              }}
+              className="tabular-nums w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium text-slate-900 focus:border-[#0F3D7A] focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            >
+              <option value="">-</option>
+              {actualPresetOptions.map((amt) => (
+                <option key={amt} value={String(amt)}>
+                  {formatCurrency(amt, currency)}
+                </option>
+              ))}
+              {node.item.actualAmount > 0 &&
+                !actualPresetOptions.includes(node.item.actualAmount) && (
+                  <option value={String(node.item.actualAmount)}>
+                    {formatCurrency(node.item.actualAmount, currency)}
+                  </option>
+                )}
+            </select>
+          ) : (
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={readOnly}
+              placeholder="-"
+              value={displayedActual}
+              onFocus={() => {
+                setActualFocused(true);
+                setActualStr(
+                  node.item.actualAmount === 0
+                    ? ''
+                    : String(node.item.actualAmount)
+                );
+              }}
+              onBlur={() => setActualFocused(false)}
+              onChange={(e) => {
+                const clean = sanitizeNonNegativeNumericInput(e.target.value);
+                if (clean === null) return;
+                setActualStr(clean);
+                onUpdate({ actualAmount: parseNonNegativeNumber(clean) });
+              }}
+              className="tabular-nums w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-sm font-medium text-slate-900 focus:border-[#0F3D7A] focus:bg-white focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+          )}
         </label>
 
         <div className="flex flex-col justify-end">

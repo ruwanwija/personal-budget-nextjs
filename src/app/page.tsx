@@ -3,14 +3,12 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  Archive,
   ArrowRight,
   Calendar,
   Check,
   Coins,
   Edit3,
   Plus,
-  PlusCircle,
   RotateCcw,
   Trash2,
   X,
@@ -28,7 +26,6 @@ import {
   formatPrettyDate,
   todayIsoLocal,
 } from '@/domain/cycleDateCalculator';
-import { evaluateSavingsShortfall } from '@/domain/shortfallValidator';
 import { computeCategorySummaries } from '@/domain/varianceCalculator';
 import { useBudgetStore } from '@/store/budgetStore';
 
@@ -42,7 +39,6 @@ export default function DashboardPage() {
     updateSupplementaryIncome,
     deleteSupplementaryIncome,
     resetIncome,
-    closeActiveCycleAndStartNext,
   } = useBudgetStore();
 
   const currency = state.preferences.currencyFormat;
@@ -66,9 +62,6 @@ export default function DashboardPage() {
   const [inlineNewAmount, setInlineNewAmount] = useState('');
   const [inlineEditName, setInlineEditName] = useState('');
   const [inlineEditAmount, setInlineEditAmount] = useState('');
-
-  const [closeModalOpen, setCloseModalOpen] = useState(false);
-  const [closeError, setCloseError] = useState<string | null>(null);
 
   const cycleProgress = useMemo(
     () => computeCycleProgress(activeCycle, todayIsoLocal()),
@@ -99,14 +92,6 @@ export default function DashboardPage() {
       ),
     [activeCycle.categories, activeCycle.subsections, totalIncome]
   );
-
-  const savingsCat = categories.find((c) => c.type === 'savings');
-  const closeShortfallCheck = evaluateSavingsShortfall({
-    allocatedSavings: savingsCat?.allocatedAmount ?? 0,
-    actualSavings: savingsCat?.actualTotal ?? 0,
-    reasonText: activeCycle.shortfallLog?.reasonText ?? '',
-    hasRecordedActual: true,
-  });
 
   return (
     <div className="space-y-5">
@@ -200,18 +185,6 @@ export default function DashboardPage() {
             >
               <Edit3 className="h-3.5 w-3.5" />
               Edit Salary
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedExtraTab('new');
-                setInlineNewName('');
-                setInlineNewAmount('');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#DBEAFE] px-3 py-2 text-xs font-semibold text-[#0F3D7A] hover:bg-blue-200 dark:bg-blue-950/70 dark:text-blue-200"
-            >
-              <PlusCircle className="h-3.5 w-3.5" />
-              Extra Income
             </button>
             <button
               type="button"
@@ -466,7 +439,7 @@ export default function DashboardPage() {
             Category Progress
           </h2>
           <Link
-            href="/budget"
+            href="/budget?view=sections"
             className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E64C8] hover:underline dark:text-blue-300"
           >
             Full Breakdown
@@ -487,7 +460,7 @@ export default function DashboardPage() {
             return (
               <Link
                 key={cat.id}
-                href="/budget"
+                href={`/budget?category=${cat.type}`}
                 className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-[#1E64C8]/40 dark:border-slate-800 dark:bg-slate-900"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -528,21 +501,6 @@ export default function DashboardPage() {
           })}
         </div>
       </section>
-
-      {/* Finalize Cycle Action */}
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={() => {
-            setCloseError(null);
-            setCloseModalOpen(true);
-          }}
-          className="inline-flex items-center gap-2 rounded-xl border border-[#0F3D7A]/30 bg-white px-4 py-2.5 text-xs font-bold text-[#0F3D7A] shadow-xs transition hover:bg-[#DBEAFE]/50 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-200"
-        >
-          <Archive className="h-4 w-4" />
-          Finalize Cycle &amp; Start Next Period
-        </button>
-      </div>
 
       {/* Edit Salary Date Modal (30-Day Cycle Progress) */}
       <Modal
@@ -775,71 +733,6 @@ export default function DashboardPage() {
                 </li>
               ))}
             </ul>
-          )}
-        </div>
-      </Modal>
-
-      {/* Close Cycle Confirmation Modal */}
-      <Modal
-        open={closeModalOpen}
-        onClose={() => setCloseModalOpen(false)}
-        title="Finalize & Archive Active Cycle?"
-      >
-        <div className="space-y-4">
-          {!closeShortfallCheck.canCloseCycle ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-200">
-              <p className="font-bold">Shortfall Reason Required</p>
-              <p className="mt-1 text-xs">{closeShortfallCheck.validationError}</p>
-              <Link
-                href="/budget"
-                onClick={() => setCloseModalOpen(false)}
-                className="mt-3 inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
-              >
-                Go to Savings &amp; Record Reason
-                <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            </div>
-          ) : (
-            <>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                This cycle will be archived as a read-only record (preserving
-                all budgets, actuals, variances, meal modes, and shortfall
-                notes), and your next cycle will begin automatically on day{' '}
-                <strong>
-                  {state.preferences.pendingNextCycleStartDay ??
-                    state.preferences.cycleStartDay}
-                </strong>
-                .
-              </p>
-              {closeError && (
-                <p className="text-xs font-semibold text-red-600">
-                  {closeError}
-                </p>
-              )}
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCloseModalOpen(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const res = closeActiveCycleAndStartNext();
-                    if (!res.ok) {
-                      setCloseError(res.error ?? 'Could not close cycle.');
-                    } else {
-                      setCloseModalOpen(false);
-                    }
-                  }}
-                  className="rounded-xl bg-[#0F3D7A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1E64C8]"
-                >
-                  Close &amp; Start Next
-                </button>
-              </div>
-            </>
           )}
         </div>
       </Modal>

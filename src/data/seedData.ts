@@ -15,6 +15,7 @@ import {
   MealMode,
   MealSyncTarget,
   PersistedBudgetState,
+  SavingsHolding,
   SubsectionItem,
   WeeklyModeAssignment,
 } from '@/domain/types';
@@ -350,6 +351,39 @@ export function createCycleFromTemplates(params: {
   };
 }
 
+export function createDefaultSavingsHoldings(): SavingsHolding[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'hold_dialog_fd',
+      name: 'Dialog Finance Fixed Deposit',
+      institution: 'Dialog Finance',
+      holdingType: 'fixed_deposit',
+      currentAmount: 0,
+      note: 'Fixed Deposit investment',
+      updatedAt: now,
+    },
+    {
+      id: 'hold_sampath_fd',
+      name: 'Sampath Bank Fixed Deposit',
+      institution: 'Sampath Bank',
+      holdingType: 'fixed_deposit',
+      currentAmount: 0,
+      note: 'Fixed Deposit investment',
+      updatedAt: now,
+    },
+    {
+      id: 'hold_softlogic_fund',
+      name: 'Softlogic Mutual & Income Fund',
+      institution: 'Softlogic Investment',
+      holdingType: 'mutual_fund',
+      currentAmount: 0,
+      note: 'Mutual Funds & Income Fund investment',
+      updatedAt: now,
+    },
+  ];
+}
+
 export function createInitialSeedState(referenceIso?: string): PersistedBudgetState {
   const preferences: AppPreferences = {
     cycleStartDay: 25,
@@ -389,5 +423,8 @@ export function createInitialSeedState(referenceIso?: string): PersistedBudgetSt
     mealModes,
     defaultCategories,
     defaultSubsections,
+    loans: [],
+    savingsHoldings: createDefaultSavingsHoldings(),
+    creditCards: [],
   };
 }

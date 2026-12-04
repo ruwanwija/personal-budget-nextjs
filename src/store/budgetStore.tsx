@@ -11,12 +11,14 @@ import React, {
 } from 'react';
 import {
   createCycleFromTemplates,
+  createDefaultSavingsHoldings,
   createInitialSeedState,
   makeId,
 } from '@/data/seedData';
 import { formatCurrency } from '@/domain/currencyFormatter';
 import {
   activeCycleForDate,
+  addDaysIso,
   cycleForSalaryDate,
   formatPrettyDate,
   nextCycleAfter,
@@ -29,11 +31,17 @@ import {
   AppPreferences,
   BudgetCategoryType,
   BudgetCycle,
+  CreditCardItem,
   CurrencyFormatStyle,
+  HoldingType,
+  LoanItem,
   MealMode,
   MealSlot,
   MealSyncTarget,
+  NextMonthPlan,
   PersistedBudgetState,
+  PlannedBudgetItem,
+  SavingsHolding,
   ThemePreference,
 } from '@/domain/types';
 import {
@@ -123,6 +131,138 @@ interface BudgetStoreContextValue {
     slot: MealSlot
   ) => void;
 
+  // Loans
+  loans: LoanItem[];
+  addLoan: (params: {
+    name: string;
+    lender: string;
+    linkedHoldingId?: string | null;
+    principalAmount: number;
+    paidAmount: number;
+    monthlyInstallment: number;
+    interestRate?: number;
+    dueDay?: number | null;
+  }) => void;
+  updateLoan: (
+    loanId: string,
+    patch: {
+      name: string;
+      lender: string;
+      linkedHoldingId?: string | null;
+      principalAmount: number;
+      paidAmount: number;
+      monthlyInstallment: number;
+      interestRate?: number;
+      dueDay?: number | null;
+    }
+  ) => void;
+  deleteLoan: (loanId: string) => void;
+  addLoanPayment: (loanId: string, amount: number, note: string) => void;
+  deleteLoanPayment: (loanId: string, paymentId: string) => void;
+
+  // Savings & Investment Holdings (Portfolio)
+  savingsHoldings: SavingsHolding[];
+  addSavingsHolding: (params: {
+    name: string;
+    institution: string;
+    holdingType: HoldingType;
+    currentAmount: number;
+    interestRate?: number;
+    maturityDate?: string | null;
+    note?: string;
+  }) => void;
+  updateSavingsHolding: (
+    holdingId: string,
+    patch: {
+      name: string;
+      institution: string;
+      holdingType: HoldingType;
+      currentAmount: number;
+      interestRate?: number;
+      maturityDate?: string | null;
+      note?: string;
+    }
+  ) => void;
+  deleteSavingsHolding: (holdingId: string) => void;
+  adjustSavingsHoldingAmount: (
+    holdingId: string,
+    amount: number,
+    kind: 'add' | 'withdraw',
+    purpose?: string,
+    depositId?: string | null
+  ) => void;
+  deleteHoldingWithdrawal: (holdingId: string, withdrawalId: string) => void;
+  addFixedDepositEntry: (
+    holdingId: string,
+    entry: {
+      name: string;
+      amount: number;
+      interestRate?: number;
+      maturityDate?: string | null;
+      note?: string;
+    }
+  ) => void;
+  deleteFixedDepositEntry: (holdingId: string, entryId: string) => void;
+
+  // Credit Cards
+  creditCards: CreditCardItem[];
+  addCreditCard: (params: {
+    name: string;
+    bank: string;
+    creditLimit: number;
+    currentBalance: number;
+    statementDay?: number | null;
+    dueDay?: number | null;
+    last4?: string;
+  }) => void;
+  updateCreditCard: (
+    cardId: string,
+    patch: {
+      name: string;
+      bank: string;
+      creditLimit: number;
+      currentBalance: number;
+      statementDay?: number | null;
+      dueDay?: number | null;
+      last4?: string;
+    }
+  ) => void;
+  deleteCreditCard: (cardId: string) => void;
+  addCreditCardTransaction: (
+    cardId: string,
+    kind: 'spend' | 'payment' | 'claim',
+    amount: number,
+    note: string,
+    minimumAmount?: number
+  ) => void;
+  deleteCreditCardTransaction: (cardId: string, txId: string) => void;
+
+  // Next Month Budget Planner
+  nextMonthPlan: NextMonthPlan;
+  updateNextMonthPlanMeta: (patch: {
+    expectedSalary?: number;
+    expectedExtraIncome?: number;
+    notes?: string;
+  }) => void;
+  updateNextMonthCategoryTarget: (
+    categoryType: BudgetCategoryType,
+    amount: number
+  ) => void;
+  addNextMonthPlanItem: (params: {
+    categoryType: BudgetCategoryType;
+    name: string;
+    plannedAmount: number;
+    note?: string;
+  }) => void;
+  updateNextMonthPlanItem: (
+    itemId: string,
+    patch: { name?: string; plannedAmount?: number; note?: string }
+  ) => void;
+  deleteNextMonthPlanItem: (itemId: string) => void;
+  copyCurrentCycleToNextMonthPlan: () => void;
+  applyNextMonthPlanToDefaults: () => void;
+  applyNextMonthPlanToBudget: () => void;
+
   // Preferences, Templates, Security & Backup
   setCurrencyFormat: (style: CurrencyFormatStyle) => void;
   setMealSyncTarget: (target: MealSyncTarget) => void;
@@ -161,6 +301,125 @@ function syncFoodInCycle(
         ? { ...s, actualAmount: monthlyTotal }
         : { ...s, allocatedAmount: monthlyTotal };
     }),
+  };
+}
+
+/**
+ * Automatically archives the active cycle and starts the next 30-day cycle
+ * once all 30 days of the previous cycle have passed (today > endDate),
+ * applying any saved NextMonthPlan to the newly created cycle.
+ */
+function autoRolloverIfCycleEnded(
+  current: PersistedBudgetState,
+  todayIso: string
+): { nextState: PersistedBudgetState; rolledOver: boolean } {
+  const openCycle = current.cycles.find((c) => !c.isClosed);
+  if (!openCycle || todayIso <= openCycle.endDate) {
+    return { nextState: current, rolledOver: false };
+  }
+
+  const nextStartIso = addDaysIso(openCycle.endDate, 1);
+  const nextWindow = cycleForSalaryDate(nextStartIso, 30);
+  const plan = current.nextMonthPlan;
+
+  const baseSalary = plan ? plan.expectedSalary : openCycle.salaryAmount;
+  const baseCategories = plan
+    ? current.defaultCategories.map((dc) => ({
+        ...dc,
+        defaultAllocated: plan.categoryTargets[dc.categoryType],
+      }))
+    : current.defaultCategories;
+
+  let nextCycle = createCycleFromTemplates({
+    window: nextWindow,
+    salaryAmount: baseSalary,
+    categoryTemplates: baseCategories,
+    subsectionTemplates: current.defaultSubsections,
+    mealModes: current.mealModes,
+    mealSyncTarget: current.preferences.mealSyncTarget,
+  });
+
+  if (plan) {
+    const catIdByType = new Map<BudgetCategoryType, string>();
+    for (const c of nextCycle.categories) {
+      catIdByType.set(c.categoryType, c.id);
+    }
+
+    const sortCounters: Record<BudgetCategoryType, number> = {
+      savings: 0,
+      wants: 0,
+      needs: 0,
+    };
+
+    const plannedSubsections = plan.items
+      .map((item) => {
+        const catId = catIdByType.get(item.categoryType);
+        if (!catId) return null;
+        const order = sortCounters[item.categoryType]++;
+        const isFoodLinked =
+          item.categoryType === 'wants' &&
+          item.name.trim().toLowerCase() === 'food';
+        return {
+          id: makeId('sub'),
+          categoryId: catId,
+          parentId: null,
+          name: item.name.trim(),
+          allocatedAmount: item.plannedAmount,
+          actualAmount: 0,
+          isFoodLinked,
+          sortOrder: order,
+          entries: [],
+        };
+      })
+      .filter((s): s is NonNullable<typeof s> => s !== null);
+
+    nextCycle = syncFoodInCycle(
+      {
+        ...nextCycle,
+        supplementaryIncomes:
+          plan.expectedExtraIncome > 0
+            ? [
+                {
+                  id: makeId('inc'),
+                  label: 'Planned Extra Income',
+                  amount: plan.expectedExtraIncome,
+                  createdAt: new Date().toISOString(),
+                },
+              ]
+            : [],
+        subsections:
+          plannedSubsections.length > 0
+            ? plannedSubsections
+            : nextCycle.subsections,
+      },
+      current.mealModes,
+      current.preferences.mealSyncTarget
+    );
+  }
+
+  const archivedOpen: BudgetCycle = {
+    ...openCycle,
+    isClosed: true,
+    closedAt: new Date().toISOString(),
+  };
+
+  const nextCycles = [
+    nextCycle,
+    ...current.cycles.map((c) => (c.id === openCycle.id ? archivedOpen : c)),
+  ];
+
+  return {
+    rolledOver: true,
+    nextState: {
+      ...current,
+      cycles: nextCycles,
+      preferences: {
+        ...current.preferences,
+        defaultSalary: baseSalary,
+      },
+      defaultCategories: baseCategories,
+      nextMonthPlan: undefined,
+    },
   };
 }
 
@@ -203,8 +462,41 @@ export function BudgetStoreProvider({
       if (raw) {
         const parsed = JSON.parse(raw) as PersistedBudgetState;
         if (parsed && Array.isArray(parsed.cycles) && parsed.cycles.length > 0) {
-          setState(parsed);
-          if (parsed.preferences.appLockEnabled && parsed.preferences.pinHash) {
+          const seededFlag = localStorage.getItem(
+            'pfm_softlogic_holding_seeded_v1'
+          );
+          if (!seededFlag) {
+            const existing =
+              parsed.savingsHoldings ?? createDefaultSavingsHoldings();
+            const hasSoftlogic = existing.some(
+              (h) => h.id === 'hold_softlogic_fund'
+            );
+            if (!hasSoftlogic) {
+              const softlogicDefault = createDefaultSavingsHoldings().find(
+                (h) => h.id === 'hold_softlogic_fund'
+              );
+              if (softlogicDefault) {
+                parsed.savingsHoldings = [...existing, softlogicDefault];
+              }
+            }
+            localStorage.setItem('pfm_softlogic_holding_seeded_v1', '1');
+          }
+          const { nextState, rolledOver } = autoRolloverIfCycleEnded(
+            parsed,
+            todayIsoLocal()
+          );
+          setState(nextState);
+          if (rolledOver) {
+            pushToast(
+              'New 30-Day Cycle Started',
+              'success',
+              'Your planned next month budget was automatically applied.'
+            );
+          }
+          if (
+            nextState.preferences.appLockEnabled &&
+            nextState.preferences.pinHash
+          ) {
             setIsUnlocked(false);
           }
         }
@@ -247,6 +539,56 @@ export function BudgetStoreProvider({
       .filter((c) => c.isClosed)
       .sort((a, b) => b.startDate.localeCompare(a.startDate));
   }, [state.cycles]);
+
+  const loans = useMemo(() => state.loans ?? [], [state.loans]);
+
+  const savingsHoldings = useMemo(
+    () => state.savingsHoldings ?? createDefaultSavingsHoldings(),
+    [state.savingsHoldings]
+  );
+
+  const creditCards = useMemo(
+    () => state.creditCards ?? [],
+    [state.creditCards]
+  );
+
+  const buildPlanFromCycle = useCallback((cycle: BudgetCycle): NextMonthPlan => {
+    const targets: Record<BudgetCategoryType, number> = {
+      savings: 0,
+      wants: 0,
+      needs: 0,
+    };
+    const catTypeById = new Map<string, BudgetCategoryType>();
+    for (const c of cycle.categories) {
+      targets[c.categoryType] = c.allocatedAmount;
+      catTypeById.set(c.id, c.categoryType);
+    }
+    const items: PlannedBudgetItem[] = cycle.subsections
+      .filter((s) => s.parentId === null)
+      .map((s) => ({
+        id: makeId('plan'),
+        categoryType: catTypeById.get(s.categoryId) ?? 'wants',
+        name: s.name,
+        plannedAmount: s.allocatedAmount,
+      }));
+    const suppTotal = cycle.supplementaryIncomes.reduce(
+      (sum, i) => sum + i.amount,
+      0
+    );
+    return {
+      expectedSalary: cycle.salaryAmount,
+      expectedExtraIncome: suppTotal,
+      categoryTargets: targets,
+      items,
+      notes: '',
+      updatedAt: new Date().toISOString(),
+    };
+  }, []);
+
+  const nextMonthPlan = useMemo(
+    () => state.nextMonthPlan ?? buildPlanFromCycle(activeCycle),
+    [state.nextMonthPlan, buildPlanFromCycle, activeCycle]
+  );
 
   const updateActiveCycle = useCallback(
     (updater: (cycle: BudgetCycle, full: PersistedBudgetState) => BudgetCycle) => {
@@ -1084,12 +1426,905 @@ export function BudgetStoreProvider({
     [pushToast]
   );
 
+  // Loans
+  const addLoan = useCallback(
+    (params: {
+      name: string;
+      lender: string;
+      linkedHoldingId?: string | null;
+      principalAmount: number;
+      paidAmount: number;
+      monthlyInstallment: number;
+      interestRate?: number;
+      dueDay?: number | null;
+    }) => {
+      const name = params.name.trim();
+      if (!name) return;
+      const principal = validateNonNegative(params.principalAmount, 'principal');
+      const paid = validateNonNegative(params.paidAmount, 'paidAmount');
+      const installment = validateNonNegative(
+        params.monthlyInstallment,
+        'monthlyInstallment'
+      );
+      const newLoan: LoanItem = {
+        id: makeId('loan'),
+        name,
+        lender: params.lender.trim(),
+        linkedHoldingId: params.linkedHoldingId || null,
+        principalAmount: principal,
+        paidAmount: paid,
+        monthlyInstallment: installment,
+        interestRate:
+          params.interestRate !== undefined && Number.isFinite(params.interestRate)
+            ? Math.max(0, params.interestRate)
+            : undefined,
+        dueDay:
+          params.dueDay && params.dueDay >= 1
+            ? Math.floor(params.dueDay)
+            : null,
+        payments: [],
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        loans: [newLoan, ...(prev.loans ?? [])],
+      }));
+      pushToast('Loan Added', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const updateLoan = useCallback(
+    (
+      loanId: string,
+      patch: {
+        name: string;
+        lender: string;
+        linkedHoldingId?: string | null;
+        principalAmount: number;
+        paidAmount: number;
+        monthlyInstallment: number;
+        interestRate?: number;
+        dueDay?: number | null;
+      }
+    ) => {
+      const name = patch.name.trim();
+      if (!name) return;
+      const principal = validateNonNegative(patch.principalAmount, 'principal');
+      const paid = validateNonNegative(patch.paidAmount, 'paidAmount');
+      const installment = validateNonNegative(
+        patch.monthlyInstallment,
+        'monthlyInstallment'
+      );
+      setState((prev) => ({
+        ...prev,
+        loans: (prev.loans ?? []).map((loan) =>
+          loan.id === loanId
+            ? {
+                ...loan,
+                name,
+                lender: patch.lender.trim(),
+                linkedHoldingId: patch.linkedHoldingId || null,
+                principalAmount: principal,
+                paidAmount: paid,
+                monthlyInstallment: installment,
+                interestRate:
+                  patch.interestRate !== undefined &&
+                  Number.isFinite(patch.interestRate)
+                    ? Math.max(0, patch.interestRate)
+                    : undefined,
+                dueDay:
+                  patch.dueDay && patch.dueDay >= 1
+                    ? Math.floor(patch.dueDay)
+                    : null,
+              }
+            : loan
+        ),
+      }));
+      pushToast('Loan Updated', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const deleteLoan = useCallback(
+    (loanId: string) => {
+      setState((prev) => ({
+        ...prev,
+        loans: (prev.loans ?? []).filter((l) => l.id !== loanId),
+      }));
+      pushToast('Loan Removed', 'info');
+    },
+    [pushToast]
+  );
+
+  const addLoanPayment = useCallback(
+    (loanId: string, amount: number, note: string) => {
+      const safeAmt = validateNonNegative(amount, 'payment');
+      if (safeAmt <= 0) return;
+      setState((prev) => ({
+        ...prev,
+        loans: (prev.loans ?? []).map((loan) => {
+          if (loan.id !== loanId) return loan;
+          const payment = {
+            id: makeId('lp'),
+            amount: safeAmt,
+            note: note.trim(),
+            paidDate: todayIsoLocal(),
+          };
+          return {
+            ...loan,
+            paidAmount: loan.paidAmount + safeAmt,
+            payments: [payment, ...loan.payments],
+          };
+        }),
+      }));
+      pushToast('Loan Payment Logged', 'success');
+    },
+    [pushToast]
+  );
+
+  const deleteLoanPayment = useCallback(
+    (loanId: string, paymentId: string) => {
+      setState((prev) => ({
+        ...prev,
+        loans: (prev.loans ?? []).map((loan) => {
+          if (loan.id !== loanId) return loan;
+          const target = loan.payments.find((p) => p.id === paymentId);
+          if (!target) return loan;
+          return {
+            ...loan,
+            paidAmount: Math.max(0, loan.paidAmount - target.amount),
+            payments: loan.payments.filter((p) => p.id !== paymentId),
+          };
+        }),
+      }));
+      pushToast('Payment Deleted', 'info');
+    },
+    [pushToast]
+  );
+
+  // Savings & Investment Holdings
+  const addSavingsHolding = useCallback(
+    (params: {
+      name: string;
+      institution: string;
+      holdingType: HoldingType;
+      currentAmount: number;
+      interestRate?: number;
+      maturityDate?: string | null;
+      note?: string;
+    }) => {
+      const name = params.name.trim();
+      if (!name) return;
+      const amount = validateNonNegative(params.currentAmount, 'currentAmount');
+      const holding: SavingsHolding = {
+        id: makeId('hold'),
+        name,
+        institution: params.institution.trim(),
+        holdingType: params.holdingType,
+        currentAmount: amount,
+        interestRate:
+          params.interestRate !== undefined &&
+          Number.isFinite(params.interestRate)
+            ? Math.max(0, params.interestRate)
+            : undefined,
+        maturityDate: params.maturityDate?.trim() || null,
+        note: params.note?.trim() || undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        savingsHoldings: [
+          holding,
+          ...(prev.savingsHoldings ?? createDefaultSavingsHoldings()),
+        ],
+      }));
+      pushToast('Investment Added', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const updateSavingsHolding = useCallback(
+    (
+      holdingId: string,
+      patch: {
+        name: string;
+        institution: string;
+        holdingType: HoldingType;
+        currentAmount: number;
+        interestRate?: number;
+        maturityDate?: string | null;
+        note?: string;
+      }
+    ) => {
+      const name = patch.name.trim();
+      if (!name) return;
+      const amount = validateNonNegative(patch.currentAmount, 'currentAmount');
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.map((h) =>
+            h.id === holdingId
+              ? {
+                  ...h,
+                  name,
+                  institution: patch.institution.trim(),
+                  holdingType: patch.holdingType,
+                  currentAmount: amount,
+                  interestRate:
+                    patch.interestRate !== undefined &&
+                    Number.isFinite(patch.interestRate)
+                      ? Math.max(0, patch.interestRate)
+                      : undefined,
+                  maturityDate: patch.maturityDate?.trim() || null,
+                  note: patch.note?.trim() || undefined,
+                  updatedAt: new Date().toISOString(),
+                }
+              : h
+          ),
+        };
+      });
+      pushToast('Investment Updated', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const deleteSavingsHolding = useCallback(
+    (holdingId: string) => {
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.filter((h) => h.id !== holdingId),
+          loans: (prev.loans ?? []).map((l) =>
+            l.linkedHoldingId === holdingId
+              ? { ...l, linkedHoldingId: null }
+              : l
+          ),
+        };
+      });
+      pushToast('Investment Removed', 'info');
+    },
+    [pushToast]
+  );
+
+  const adjustSavingsHoldingAmount = useCallback(
+    (
+      holdingId: string,
+      amount: number,
+      kind: 'add' | 'withdraw',
+      purpose?: string,
+      depositId?: string | null
+    ) => {
+      const safeAmt = validateNonNegative(amount, 'amount');
+      if (safeAmt <= 0) return;
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.map((h) => {
+            if (h.id !== holdingId) return h;
+            const nextAmount =
+              kind === 'add'
+                ? h.currentAmount + safeAmt
+                : Math.max(0, h.currentAmount - safeAmt);
+            const matchedDeposit =
+              kind === 'withdraw' && depositId
+                ? (h.deposits ?? []).find((d) => d.id === depositId)
+                : undefined;
+            const nextDeposits =
+              kind === 'withdraw' && matchedDeposit
+                ? (h.deposits ?? [])
+                    .map((d) =>
+                      d.id === matchedDeposit.id
+                        ? { ...d, amount: Math.max(0, d.amount - safeAmt) }
+                        : d
+                    )
+                    .filter((d) => d.amount > 0.005)
+                : h.deposits;
+            const nextWithdrawals =
+              kind === 'withdraw'
+                ? [
+                    {
+                      id: makeId('wd'),
+                      amount: safeAmt,
+                      purpose: purpose?.trim() || 'Withdrawal',
+                      depositName: matchedDeposit?.name ?? h.name,
+                      withdrawnDate: todayIsoLocal(),
+                    },
+                    ...(h.withdrawals ?? []),
+                  ]
+                : h.withdrawals;
+            return {
+              ...h,
+              currentAmount: nextAmount,
+              deposits: nextDeposits,
+              withdrawals: nextWithdrawals,
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        };
+      });
+      pushToast(
+        kind === 'add' ? 'Amount Added' : 'Withdrawal Recorded',
+        kind === 'add' ? 'success' : 'info',
+        kind === 'withdraw' ? purpose?.trim() || undefined : undefined
+      );
+    },
+    [pushToast]
+  );
+
+  const deleteHoldingWithdrawal = useCallback(
+    (holdingId: string, withdrawalId: string) => {
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.map((h) => {
+            if (h.id !== holdingId) return h;
+            const existing = h.withdrawals ?? [];
+            const target = existing.find((w) => w.id === withdrawalId);
+            if (!target) return h;
+            return {
+              ...h,
+              currentAmount: h.currentAmount + target.amount,
+              withdrawals: existing.filter((w) => w.id !== withdrawalId),
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        };
+      });
+      pushToast('Withdrawal Reversed', 'info');
+    },
+    [pushToast]
+  );
+
+  const addFixedDepositEntry = useCallback(
+    (
+      holdingId: string,
+      entry: {
+        name: string;
+        amount: number;
+        interestRate?: number;
+        maturityDate?: string | null;
+        note?: string;
+      }
+    ) => {
+      const name = entry.name.trim();
+      const safeAmt = validateNonNegative(entry.amount, 'amount');
+      if (!name || safeAmt <= 0) return;
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.map((h) => {
+            if (h.id !== holdingId) return h;
+            const newEntry = {
+              id: makeId('fd'),
+              name,
+              amount: safeAmt,
+              interestRate:
+                entry.interestRate !== undefined &&
+                Number.isFinite(entry.interestRate)
+                  ? Math.max(0, entry.interestRate)
+                  : undefined,
+              maturityDate: entry.maturityDate?.trim() || null,
+              note: entry.note?.trim() || undefined,
+              createdAt: new Date().toISOString(),
+            };
+            return {
+              ...h,
+              currentAmount: h.currentAmount + safeAmt,
+              deposits: [newEntry, ...(h.deposits ?? [])],
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        };
+      });
+      pushToast('Deposit Added', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const deleteFixedDepositEntry = useCallback(
+    (holdingId: string, entryId: string) => {
+      setState((prev) => {
+        const list = prev.savingsHoldings ?? createDefaultSavingsHoldings();
+        return {
+          ...prev,
+          savingsHoldings: list.map((h) => {
+            if (h.id !== holdingId) return h;
+            const existing = h.deposits ?? [];
+            const target = existing.find((d) => d.id === entryId);
+            if (!target) return h;
+            return {
+              ...h,
+              currentAmount: Math.max(0, h.currentAmount - target.amount),
+              deposits: existing.filter((d) => d.id !== entryId),
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        };
+      });
+      pushToast('Deposit Removed', 'info');
+    },
+    [pushToast]
+  );
+
+  // Credit Cards
+  const addCreditCard = useCallback(
+    (params: {
+      name: string;
+      bank: string;
+      creditLimit: number;
+      currentBalance: number;
+      statementDay?: number | null;
+      dueDay?: number | null;
+      last4?: string;
+    }) => {
+      const name = params.name.trim();
+      if (!name) return;
+      const limit = validateNonNegative(params.creditLimit, 'creditLimit');
+      const balance = validateNonNegative(
+        params.currentBalance,
+        'currentBalance'
+      );
+      const newCard: CreditCardItem = {
+        id: makeId('cc'),
+        name,
+        bank: params.bank.trim(),
+        creditLimit: limit,
+        currentBalance: balance,
+        statementDay:
+          params.statementDay &&
+          params.statementDay >= 1 &&
+          params.statementDay <= 31
+            ? Math.floor(params.statementDay)
+            : null,
+        dueDay:
+          params.dueDay && params.dueDay >= 1 && params.dueDay <= 31
+            ? Math.floor(params.dueDay)
+            : null,
+        last4: params.last4?.replace(/\D/g, '').slice(-4) || undefined,
+        transactions: [],
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        creditCards: [newCard, ...(prev.creditCards ?? [])],
+      }));
+      pushToast('Credit Card Added', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const updateCreditCard = useCallback(
+    (
+      cardId: string,
+      patch: {
+        name: string;
+        bank: string;
+        creditLimit: number;
+        currentBalance: number;
+        statementDay?: number | null;
+        dueDay?: number | null;
+        last4?: string;
+      }
+    ) => {
+      const name = patch.name.trim();
+      if (!name) return;
+      const limit = validateNonNegative(patch.creditLimit, 'creditLimit');
+      const balance = validateNonNegative(
+        patch.currentBalance,
+        'currentBalance'
+      );
+      setState((prev) => ({
+        ...prev,
+        creditCards: (prev.creditCards ?? []).map((c) =>
+          c.id === cardId
+            ? {
+                ...c,
+                name,
+                bank: patch.bank.trim(),
+                creditLimit: limit,
+                currentBalance: balance,
+                statementDay:
+                  patch.statementDay &&
+                  patch.statementDay >= 1 &&
+                  patch.statementDay <= 31
+                    ? Math.floor(patch.statementDay)
+                    : null,
+                dueDay:
+                  patch.dueDay && patch.dueDay >= 1 && patch.dueDay <= 31
+                    ? Math.floor(patch.dueDay)
+                    : null,
+                last4: patch.last4?.replace(/\D/g, '').slice(-4) || undefined,
+              }
+            : c
+        ),
+      }));
+      pushToast('Credit Card Updated', 'success', name);
+    },
+    [pushToast]
+  );
+
+  const deleteCreditCard = useCallback(
+    (cardId: string) => {
+      setState((prev) => ({
+        ...prev,
+        creditCards: (prev.creditCards ?? []).filter((c) => c.id !== cardId),
+      }));
+      pushToast('Credit Card Removed', 'info');
+    },
+    [pushToast]
+  );
+
+  const addCreditCardTransaction = useCallback(
+    (
+      cardId: string,
+      kind: 'spend' | 'payment' | 'claim',
+      amount: number,
+      note: string,
+      minimumAmount?: number
+    ) => {
+      const safeAmt = validateNonNegative(amount, 'amount');
+      if (safeAmt <= 0) return;
+      const safeMin =
+        minimumAmount !== undefined && Number.isFinite(minimumAmount)
+          ? validateNonNegative(minimumAmount, 'minimumAmount')
+          : undefined;
+      setState((prev) => ({
+        ...prev,
+        creditCards: (prev.creditCards ?? []).map((c) => {
+          if (c.id !== cardId) return c;
+          const defaultLabel =
+            kind === 'claim'
+              ? 'Amount Claimed'
+              : kind === 'spend'
+                ? 'Card Spend'
+                : 'Card Payment';
+          const tx = {
+            id: makeId('cctx'),
+            kind,
+            amount: safeAmt,
+            minimumAmount: safeMin && safeMin > 0 ? safeMin : undefined,
+            note: note.trim() || defaultLabel,
+            date: todayIsoLocal(),
+          };
+          return {
+            ...c,
+            currentBalance:
+              kind === 'payment'
+                ? Math.max(0, c.currentBalance - safeAmt)
+                : c.currentBalance + safeAmt,
+            transactions: [tx, ...c.transactions],
+          };
+        }),
+      }));
+      pushToast(
+        kind === 'claim'
+          ? 'Amount Claimed'
+          : kind === 'spend'
+            ? 'Card Spend Logged'
+            : 'Card Payment Logged',
+        'success'
+      );
+    },
+    [pushToast]
+  );
+
+  const deleteCreditCardTransaction = useCallback(
+    (cardId: string, txId: string) => {
+      setState((prev) => ({
+        ...prev,
+        creditCards: (prev.creditCards ?? []).map((c) => {
+          if (c.id !== cardId) return c;
+          const target = c.transactions.find((t) => t.id === txId);
+          if (!target) return c;
+          return {
+            ...c,
+            currentBalance:
+              target.kind === 'payment'
+                ? c.currentBalance + target.amount
+                : Math.max(0, c.currentBalance - target.amount),
+            transactions: c.transactions.filter((t) => t.id !== txId),
+          };
+        }),
+      }));
+      pushToast('Transaction Removed', 'info');
+    },
+    [pushToast]
+  );
+
+  // Next Month Budget Planner
+  const updateNextMonthPlanMeta = useCallback(
+    (patch: {
+      expectedSalary?: number;
+      expectedExtraIncome?: number;
+      notes?: string;
+    }) => {
+      setState((prev) => {
+        const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+        const current = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+        return {
+          ...prev,
+          nextMonthPlan: {
+            ...current,
+            expectedSalary:
+              patch.expectedSalary !== undefined
+                ? validateNonNegative(patch.expectedSalary, 'expectedSalary')
+                : current.expectedSalary,
+            expectedExtraIncome:
+              patch.expectedExtraIncome !== undefined
+                ? validateNonNegative(
+                    patch.expectedExtraIncome,
+                    'expectedExtraIncome'
+                  )
+                : current.expectedExtraIncome,
+            notes: patch.notes !== undefined ? patch.notes : current.notes,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+    },
+    [buildPlanFromCycle]
+  );
+
+  const updateNextMonthCategoryTarget = useCallback(
+    (categoryType: BudgetCategoryType, amount: number) => {
+      const safeAmt = validateNonNegative(amount, 'categoryTarget');
+      setState((prev) => {
+        const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+        const current = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+        return {
+          ...prev,
+          nextMonthPlan: {
+            ...current,
+            categoryTargets: {
+              ...current.categoryTargets,
+              [categoryType]: safeAmt,
+            },
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+    },
+    [buildPlanFromCycle]
+  );
+
+  const addNextMonthPlanItem = useCallback(
+    (params: {
+      categoryType: BudgetCategoryType;
+      name: string;
+      plannedAmount: number;
+      note?: string;
+    }) => {
+      const name = params.name.trim();
+      if (!name) return;
+      const safeAmt = validateNonNegative(params.plannedAmount, 'plannedAmount');
+      setState((prev) => {
+        const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+        const current = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+        const newItem: PlannedBudgetItem = {
+          id: makeId('plan'),
+          categoryType: params.categoryType,
+          name,
+          plannedAmount: safeAmt,
+          note: params.note?.trim() || undefined,
+        };
+        return {
+          ...prev,
+          nextMonthPlan: {
+            ...current,
+            items: [...current.items, newItem],
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+      pushToast('Planned Item Added', 'success', name);
+    },
+    [buildPlanFromCycle, pushToast]
+  );
+
+  const updateNextMonthPlanItem = useCallback(
+    (
+      itemId: string,
+      patch: { name?: string; plannedAmount?: number; note?: string }
+    ) => {
+      setState((prev) => {
+        const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+        const current = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+        return {
+          ...prev,
+          nextMonthPlan: {
+            ...current,
+            items: current.items.map((item) =>
+              item.id === itemId
+                ? {
+                    ...item,
+                    name:
+                      patch.name !== undefined && patch.name.trim()
+                        ? patch.name.trim()
+                        : item.name,
+                    plannedAmount:
+                      patch.plannedAmount !== undefined
+                        ? validateNonNegative(
+                            patch.plannedAmount,
+                            'plannedAmount'
+                          )
+                        : item.plannedAmount,
+                    note:
+                      patch.note !== undefined
+                        ? patch.note.trim() || undefined
+                        : item.note,
+                  }
+                : item
+            ),
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+    },
+    [buildPlanFromCycle]
+  );
+
+  const deleteNextMonthPlanItem = useCallback(
+    (itemId: string) => {
+      setState((prev) => {
+        const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+        const current = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+        return {
+          ...prev,
+          nextMonthPlan: {
+            ...current,
+            items: current.items.filter((i) => i.id !== itemId),
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+      pushToast('Planned Item Removed', 'info');
+    },
+    [buildPlanFromCycle, pushToast]
+  );
+
+  const copyCurrentCycleToNextMonthPlan = useCallback(() => {
+    setState((prev) => {
+      const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+      return {
+        ...prev,
+        nextMonthPlan: buildPlanFromCycle(open),
+      };
+    });
+    pushToast('Copied Current Month Budget', 'info');
+  }, [buildPlanFromCycle, pushToast]);
+
+  const applyNextMonthPlanToDefaults = useCallback(() => {
+    setState((prev) => {
+      const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+      const plan = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+      return {
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          defaultSalary: plan.expectedSalary,
+        },
+        defaultCategories: prev.defaultCategories.map((dc) => ({
+          ...dc,
+          defaultAllocated: plan.categoryTargets[dc.categoryType],
+        })),
+      };
+    });
+    pushToast(
+      'Saved as Next Cycle Defaults',
+      'success',
+      'Your planned salary and category targets will be used for the next cycle.'
+    );
+  }, [buildPlanFromCycle, pushToast]);
+
+  const applyNextMonthPlanToBudget = useCallback(() => {
+    setState((prev) => {
+      const open = prev.cycles.find((c) => !c.isClosed) ?? prev.cycles[0];
+      if (!open) return prev;
+      const plan = prev.nextMonthPlan ?? buildPlanFromCycle(open);
+
+      const updatedCycles = prev.cycles.map((cycle) => {
+        if (cycle.id !== open.id) return cycle;
+
+        const catIdByType = new Map<BudgetCategoryType, string>();
+        const updatedCategories = cycle.categories.map((cat) => {
+          catIdByType.set(cat.categoryType, cat.id);
+          return {
+            ...cat,
+            allocatedAmount: plan.categoryTargets[cat.categoryType],
+          };
+        });
+
+        // Update existing top-level subsections by name+category, or append new ones
+        const nextSubsections = [...cycle.subsections];
+        for (const item of plan.items) {
+          const catId = catIdByType.get(item.categoryType);
+          if (!catId) continue;
+          const existingIdx = nextSubsections.findIndex(
+            (s) =>
+              s.categoryId === catId &&
+              s.parentId === null &&
+              s.name.trim().toLowerCase() === item.name.trim().toLowerCase()
+          );
+          if (existingIdx >= 0) {
+            nextSubsections[existingIdx] = {
+              ...nextSubsections[existingIdx],
+              allocatedAmount: item.plannedAmount,
+            };
+          } else {
+            const siblingCount = nextSubsections.filter(
+              (s) => s.categoryId === catId && s.parentId === null
+            ).length;
+            nextSubsections.push({
+              id: makeId('sub'),
+              categoryId: catId,
+              parentId: null,
+              name: item.name.trim(),
+              allocatedAmount: item.plannedAmount,
+              actualAmount: 0,
+              isFoodLinked: false,
+              sortOrder: siblingCount,
+              entries: [],
+            });
+          }
+        }
+
+        const nextSupplementary =
+          plan.expectedExtraIncome > 0
+            ? [
+                {
+                  id: makeId('inc'),
+                  label: 'Planned Extra Income',
+                  amount: plan.expectedExtraIncome,
+                  createdAt: new Date().toISOString(),
+                },
+              ]
+            : [];
+
+        return {
+          ...cycle,
+          salaryAmount: plan.expectedSalary,
+          supplementaryIncomes: nextSupplementary,
+          categories: updatedCategories,
+          subsections: nextSubsections,
+        };
+      });
+
+      return {
+        ...prev,
+        cycles: updatedCycles,
+        preferences: {
+          ...prev.preferences,
+          defaultSalary: plan.expectedSalary,
+        },
+        defaultCategories: prev.defaultCategories.map((dc) => ({
+          ...dc,
+          defaultAllocated: plan.categoryTargets[dc.categoryType],
+        })),
+      };
+    });
+    pushToast(
+      'Plan Applied to Budget',
+      'success',
+      'Your next month plan is now active in the Budget tab.'
+    );
+  }, [buildPlanFromCycle, pushToast]);
+
   const value = useMemo<BudgetStoreContextValue>(
     () => ({
       hydrated,
       state,
       activeCycle,
       archivedCycles,
+      loans,
+      savingsHoldings,
+      creditCards,
+      nextMonthPlan,
       isUnlocked,
       toasts,
       dismissToast,
@@ -1118,6 +2353,31 @@ export function BudgetStoreProvider({
       assignWeekMode,
       setWeekMealOverride,
       clearWeekMealOverride,
+      addLoan,
+      updateLoan,
+      deleteLoan,
+      addLoanPayment,
+      deleteLoanPayment,
+      addSavingsHolding,
+      updateSavingsHolding,
+      deleteSavingsHolding,
+      adjustSavingsHoldingAmount,
+      deleteHoldingWithdrawal,
+      addFixedDepositEntry,
+      deleteFixedDepositEntry,
+      addCreditCard,
+      updateCreditCard,
+      deleteCreditCard,
+      addCreditCardTransaction,
+      deleteCreditCardTransaction,
+      updateNextMonthPlanMeta,
+      updateNextMonthCategoryTarget,
+      addNextMonthPlanItem,
+      updateNextMonthPlanItem,
+      deleteNextMonthPlanItem,
+      copyCurrentCycleToNextMonthPlan,
+      applyNextMonthPlanToDefaults,
+      applyNextMonthPlanToBudget,
       setCurrencyFormat,
       setMealSyncTarget,
       setTheme,
@@ -1133,6 +2393,10 @@ export function BudgetStoreProvider({
       state,
       activeCycle,
       archivedCycles,
+      loans,
+      savingsHoldings,
+      creditCards,
+      nextMonthPlan,
       isUnlocked,
       toasts,
       dismissToast,
@@ -1161,6 +2425,31 @@ export function BudgetStoreProvider({
       assignWeekMode,
       setWeekMealOverride,
       clearWeekMealOverride,
+      addLoan,
+      updateLoan,
+      deleteLoan,
+      addLoanPayment,
+      deleteLoanPayment,
+      addSavingsHolding,
+      updateSavingsHolding,
+      deleteSavingsHolding,
+      adjustSavingsHoldingAmount,
+      deleteHoldingWithdrawal,
+      addFixedDepositEntry,
+      deleteFixedDepositEntry,
+      addCreditCard,
+      updateCreditCard,
+      deleteCreditCard,
+      addCreditCardTransaction,
+      deleteCreditCardTransaction,
+      updateNextMonthPlanMeta,
+      updateNextMonthCategoryTarget,
+      addNextMonthPlanItem,
+      updateNextMonthPlanItem,
+      deleteNextMonthPlanItem,
+      copyCurrentCycleToNextMonthPlan,
+      applyNextMonthPlanToDefaults,
+      applyNextMonthPlanToBudget,
       setCurrencyFormat,
       setMealSyncTarget,
       setTheme,

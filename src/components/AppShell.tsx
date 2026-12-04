@@ -6,6 +6,8 @@ import { usePathname } from 'next/navigation';
 import {
   LayoutDashboard,
   Wallet,
+  CalendarPlus,
+  Landmark,
   Utensils,
   PieChart,
   Settings,
@@ -18,11 +20,23 @@ import {
 import { useBudgetStore } from '@/store/budgetStore';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/budget', label: 'Budget', icon: Wallet },
-  { href: '/meals', label: 'Meals', icon: Utensils },
-  { href: '/analytics', label: 'Charts', icon: PieChart },
-  { href: '/settings', label: 'Settings', icon: Settings },
+  { href: '/', label: 'Dashboard', mobileLabel: 'Home', icon: LayoutDashboard },
+  { href: '/budget', label: 'Budget', mobileLabel: 'Budget', icon: Wallet },
+  { href: '/meals', label: 'Meals', mobileLabel: 'Meals', icon: Utensils },
+  {
+    href: '/savings',
+    label: 'Accounts & Wealth',
+    mobileLabel: 'Accounts',
+    icon: Landmark,
+  },
+  {
+    href: '/planner',
+    label: 'Next Month',
+    mobileLabel: 'Plan',
+    icon: CalendarPlus,
+  },
+  { href: '/analytics', label: 'Charts', mobileLabel: 'Charts', icon: PieChart },
+  { href: '/settings', label: 'Settings', mobileLabel: 'Settings', icon: Settings },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -169,30 +183,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Mobile Bottom Navigation */}
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-sm md:hidden dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="grid grid-cols-5">
-          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        <div className="grid grid-cols-7">
+          {NAV_ITEMS.map(({ href, mobileLabel, icon: Icon }) => {
             const active =
               href === '/' ? pathname === '/' : pathname.startsWith(href);
             return (
               <Link
                 key={href}
                 href={href}
-                className={`flex flex-col items-center gap-1 py-2.5 text-[11px] font-semibold transition ${
+                className={`flex flex-col items-center gap-1 py-2 text-[10px] font-semibold transition ${
                   active
                     ? 'text-[#0F3D7A] dark:text-blue-300'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <span
-                  className={`rounded-full px-3 py-1 ${
+                  className={`rounded-full px-2 py-1 ${
                     active
                       ? 'bg-[#DBEAFE] dark:bg-blue-950/70'
                       : 'bg-transparent'
                   }`}
                 >
-                  <Icon className="h-4.5 w-4.5" />
+                  <Icon className="h-4 w-4" />
                 </span>
-                <span>{label}</span>
+                <span>{mobileLabel}</span>
               </Link>
             );
           })}

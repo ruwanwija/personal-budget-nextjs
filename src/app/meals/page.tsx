@@ -2,6 +2,8 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -31,6 +33,34 @@ import {
 import { MealSlot } from '@/domain/types';
 import { useBudgetStore } from '@/store/budgetStore';
 
+function getDaysInSpan(startIso: string, endIso: string) {
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+  const cur = new Date(sy, sm - 1, sd);
+  const end = new Date(ey, em - 1, ed);
+  const days: Array<{
+    iso: string;
+    shortDay: string;
+    dateNum: number;
+    dayOfWeek: number;
+  }> = [];
+  while (cur <= end && days.length < 14) {
+    const jsDay = cur.getDay();
+    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
+    const y = cur.getFullYear();
+    const m = String(cur.getMonth() + 1).padStart(2, '0');
+    const d = String(cur.getDate()).padStart(2, '0');
+    days.push({
+      iso: `${y}-${m}-${d}`,
+      shortDay: SHORT_DAY_NAMES[dayOfWeek - 1],
+      dateNum: cur.getDate(),
+      dayOfWeek,
+    });
+    cur.setDate(cur.getDate() + 1);
+  }
+  return days;
+}
+
 export default function MealsPage() {
   const {
     state,
@@ -49,11 +79,10 @@ export default function MealsPage() {
       ? 'Food Actual Amount'
       : 'Food Allocated Budget';
 
-  const [selectedModeId, setSelectedModeId] = useState<string>(
-    state.mealModes[0]?.id ?? ''
-  );
-  const selectedMode =
-    state.mealModes.find((m) => m.id === selectedModeId) ?? state.mealModes[0];
+  const [selectedModeId, setSelectedModeId] = useState<string | null>(null);
+  const selectedMode = selectedModeId
+    ? state.mealModes.find((m) => m.id === selectedModeId) ?? null
+    : null;
 
   const [cellModal, setCellModal] = useState<{
     kind: 'template' | 'week';
@@ -75,6 +104,9 @@ export default function MealsPage() {
   );
 
   const [overrideWeekId, setOverrideWeekId] = useState<string | null>(null);
+  const [expandedWeeks, setExpandedWeeks] = useState<Record<string, boolean>>(
+    {}
+  );
 
   const weekSpans = useMemo(
     () => splitCycleIntoWeeks(activeCycle),
@@ -142,56 +174,65 @@ export default function MealsPage() {
         </div>
       </section>
 
-      {/* Mode Templates */}
-      {selectedMode && (
+      {/* Mode Template Buttons */}
+      {state.mealModes.length > 0 && (
         <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {state.mealModes.map((mode) => {
-                const isSelected = mode.id === selectedMode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => setSelectedModeId(mode.id)}
-                    className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
-                      isSelected
-                        ? 'bg-[#0F3D7A] text-white shadow-xs'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
-                    }`}
-                  >
-                    {mode.name}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {state.mealModes.map((mode) => {
+              const modeTotal = computeTemplateWeeklyTotal(mode.matrix);
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setSelectedModeId(mode.id)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-xs transition hover:border-[#0F3D7A]/40 hover:bg-[#DBEAFE]/40 hover:text-[#0F3D7A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span>{mode.name}</span>
+                  <span className="tabular-nums rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-extrabold text-[#0F3D7A] dark:bg-slate-800 dark:text-blue-300">
+                    {formatCurrency(modeTotal, currency)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
-            <div className="flex items-center gap-3">
-              <span className="tabular-nums text-sm font-bold text-[#0F3D7A] dark:text-blue-300">
-                Weekly: {formatCurrency(templateWeeklyTotal, currency)}
-              </span>
-              {!selectedMode.isDefault && state.mealModes.length > 2 && (
+      {/* Meal Mode Table Popup */}
+      <Modal
+        open={Boolean(selectedMode)}
+        onClose={() => {
+          if (cellModal) return;
+          setSelectedModeId(null);
+        }}
+        title={selectedMode ? `${selectedMode.name} Meal Schedule` : ''}
+        subtitle={
+          selectedMode
+            ? `Weekly Total: ${formatCurrency(templateWeeklyTotal, currency)} • Click any cell to edit cost or mark skipped (—)`
+            : ''
+        }
+        maxWidthClass="max-w-4xl"
+      >
+        {selectedMode && (
+          <div className="space-y-3">
+            {!selectedMode.isDefault && state.mealModes.length > 2 && (
+              <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={() => {
                     deleteMealMode(selectedMode.id);
-                    setSelectedModeId(state.mealModes[0].id);
+                    setSelectedModeId(null);
                   }}
-                  title="Delete custom mode"
-                  className="rounded-lg p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-400"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Custom Mode
                 </button>
-              )}
-            </div>
-          </div>
+              </div>
+            )}
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="border-b border-slate-100 px-4 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-              <strong>{selectedMode.name}</strong> — Click any cell to edit cost
-              or mark skipped (—)
-            </div>
-            <div className="overflow-x-auto">
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+              <div className="overflow-x-auto">
               <table className="w-full min-w-[680px] border-collapse text-sm">
                 <thead>
                   <tr className="bg-[#0F3D7A]/[0.06] text-left text-xs font-bold text-slate-700 dark:bg-blue-950/30 dark:text-slate-200">
@@ -269,10 +310,11 @@ export default function MealsPage() {
                   </tr>
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
-        </section>
-      )}
+        )}
+      </Modal>
 
       {/* Cycle Weekly Assignments */}
       <section className="space-y-3">
@@ -286,60 +328,211 @@ export default function MealsPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="space-y-3">
           {cycleMeals.weeks.map((week, idx) => {
             const span = weekSpans[idx];
+            const weekDays = span
+              ? getDaysInSpan(span.startDate, span.endDate)
+              : [1, 2, 3, 4, 5, 6, 7].map((d) => ({
+                  iso: String(d),
+                  shortDay: SHORT_DAY_NAMES[d - 1],
+                  dateNum: d,
+                  dayOfWeek: d,
+                }));
+            const isExpanded = Boolean(expandedWeeks[week.assignmentId]);
+            const mealTotals = MEAL_SLOTS.map(({ key, label }) => ({
+              key,
+              label,
+              total: weekDays.reduce(
+                (sum, d) =>
+                  sum + (week.effectiveMatrix[mealCellKey(d.dayOfWeek, key)] ?? 0),
+                0
+              ),
+            }));
+
             return (
               <div
                 key={week.assignmentId}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+                className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold text-slate-900 dark:text-white">
-                      Week {week.weekIndex}
-                    </div>
-                    {span && (
-                      <div className="text-xs text-slate-500">
-                        {formatShortDate(span.startDate)} –{' '}
-                        {formatShortDate(span.endDate)} ({span.dayCount}d)
+                <div className="p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedWeeks((prev) => ({
+                          ...prev,
+                          [week.assignmentId]: !isExpanded,
+                        }))
+                      }
+                      className="flex items-start gap-2 text-left"
+                    >
+                      <span className="mt-0.5 text-slate-500 dark:text-slate-400">
+                        {isExpanded ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </span>
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          Week {week.weekIndex}
+                        </div>
+                        {span && (
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {formatShortDate(span.startDate)} –{' '}
+                            {formatShortDate(span.endDate)} ({span.dayCount}d)
+                          </div>
+                        )}
                       </div>
-                    )}
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={week.modeId}
+                        onChange={(e) =>
+                          assignWeekMode(week.assignmentId, e.target.value)
+                        }
+                        className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#0F3D7A] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      >
+                        {state.mealModes.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedWeeks((prev) => ({
+                            ...prev,
+                            [week.assignmentId]: !isExpanded,
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                          week.overrideKeys.size > 0
+                            ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                            : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        {isExpanded
+                          ? 'Hide Days'
+                          : week.overrideKeys.size > 0
+                            ? `Days (${week.overrideKeys.size} edited)`
+                            : 'Show Days'}
+                      </button>
+                      <div className="tabular-nums pl-1 text-base font-extrabold text-[#0F3D7A] dark:text-blue-300">
+                        {formatCurrency(week.effectiveTotal, currency)}
+                      </div>
+                    </div>
                   </div>
-                  <div className="tabular-nums text-base font-extrabold text-[#0F3D7A] dark:text-blue-300">
-                    {formatCurrency(week.effectiveTotal, currency)}
+
+                  {/* Separate Meal-Wise Summary Strip */}
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {mealTotals.map((m) => (
+                      <div
+                        key={m.key}
+                        className="rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/50"
+                      >
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          {m.label}
+                        </div>
+                        <div className="tabular-nums mt-0.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                          {formatCurrency(m.total, currency)}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
 
-                <div className="mt-3 flex items-center gap-2">
-                  <select
-                    value={week.modeId}
-                    onChange={(e) =>
-                      assignWeekMode(week.assignmentId, e.target.value)
-                    }
-                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#0F3D7A] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                  >
-                    {state.mealModes.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setOverrideWeekId(week.assignmentId)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                      week.overrideKeys.size > 0
-                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    {week.overrideKeys.size > 0
-                      ? `${week.overrideKeys.size} edited`
-                      : 'Override'}
-                  </button>
-                </div>
+                {/* Days Included in Week — Separate Meal-Wise Table */}
+                {isExpanded && (
+                  <div className="border-t border-slate-200 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-900/50">
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[520px] border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[#0F3D7A]/[0.05] text-left font-bold text-slate-700 dark:bg-blue-950/30 dark:text-slate-200">
+                            <th className="px-4 py-2.5">Day</th>
+                            {MEAL_SLOTS.map(({ key, label }) => (
+                              <th key={key} className="px-3 py-2.5 text-right">
+                                {label}
+                              </th>
+                            ))}
+                            <th className="px-4 py-2.5 text-right">Day Total</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {weekDays.map((d) => {
+                            const dayTotal = computeDayTotal(
+                              week.effectiveMatrix,
+                              d.dayOfWeek
+                            );
+                            return (
+                              <tr
+                                key={d.iso}
+                                className="hover:bg-white/80 dark:hover:bg-slate-800/40"
+                              >
+                                <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-100">
+                                  {d.shortDay}{' '}
+                                  <span className="text-slate-400">
+                                    {span ? d.dateNum : ''}
+                                  </span>
+                                </td>
+                                {MEAL_SLOTS.map(({ key, label }) => {
+                                  const cellK = mealCellKey(d.dayOfWeek, key);
+                                  const val =
+                                    week.effectiveMatrix[cellK] ?? null;
+                                  const overridden =
+                                    week.overrideKeys.has(cellK);
+                                  return (
+                                    <td
+                                      key={key}
+                                      className="px-2 py-1.5 text-right"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCellInput(
+                                            val === null ? '' : String(val)
+                                          );
+                                          setCellModal({
+                                            kind: 'week',
+                                            assignmentId: week.assignmentId,
+                                            dayOfWeek: d.dayOfWeek,
+                                            slot: key,
+                                            title: `Week ${week.weekIndex} • ${FULL_DAY_NAMES[d.dayOfWeek - 1]} ${label}`,
+                                            subtitle: `Overrides Week ${week.weekIndex} only without changing ${week.modeName}.`,
+                                            initialAmount: val,
+                                            canReset: overridden,
+                                          });
+                                        }}
+                                        className={`tabular-nums rounded-lg px-2.5 py-1 font-semibold transition ${
+                                          overridden
+                                            ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400 dark:bg-amber-950/60 dark:text-amber-200'
+                                            : val === null
+                                              ? 'bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800'
+                                              : 'bg-[#DBEAFE]/70 text-[#0F3D7A] hover:bg-[#DBEAFE] dark:bg-blue-950/60 dark:text-blue-200'
+                                        }`}
+                                      >
+                                        {val === null
+                                          ? '—'
+                                          : formatCurrency(val, currency)}
+                                      </button>
+                                    </td>
+                                  );
+                                })}
+                                <td className="tabular-nums px-4 py-2 text-right font-bold text-slate-900 dark:text-white">
+                                  {formatCurrency(dayTotal, currency)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
